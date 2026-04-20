@@ -239,6 +239,76 @@ class SoulseekClient:
         self.connected = False
         log.info("Server reader stopped")
 
+    def _handle_user_search_result(self, data):
+        """Обрабатывает UserSearchResult от сервера (code 93).
+        Формат: username(str) + token(uint32) + compressed_search_response
+        """
+        try:
+            pos, username = unpack_str(data, 0)
+            pos, token = unpack_u32(data, pos)
+            compressed_data = bytes(data[pos:])
+            
+            # Декомпрессия и парсинг результатов поиска
+            decomp = zlib.decompressobj()
+            chunk = decomp.decompress(compressed_data, 4)
+            ulen, = struct.unpack_from("<I", chunk)
+            chunk2 = decomp.decompress(decomp.unconsumed_tail, ulen + 4)
+            rest = decomp.decompress(decomp.unconsumed_tail, 128*1024*1024)
+            buf = memoryview(bytearray(chunk2[ulen+4:] + rest))
+            
+            pos = 0
+            pos, freeulslots = unpack_bool(buf, pos)
+            pos, ulspeed = unpack_u32(buf, pos)
+            pos, inqueue = unpack_u32(buf, pos)
+            if pos + 4 <= len(buf): 
+                pos, _ = unpack_u32(buf, pos)  # unknown field
+            
+            files = []
+            if pos + 4 <= len(buf):
+                pos, nfiles = unpack_u32(buf, pos)
+                for _ in range(nfiles):
+                    if pos >= len(buf): 
+                        break
+                    try:
+                        pos, _ = unpack_u8(buf, pos)
+                        pos, name = unpack_str(buf, pos)
+                        pos, size = parse_file_size(buf, pos)
+                        pos, extlen = unpack_u32(buf, pos)
+                        pos += extlen
+                        pos, attrs = parse_file_attrs(buf, pos)
+                        files.append((name.replace("/", "\\"), size, attrs))
+                    except Exception as e:
+                        log.debug(f"file entry parse error: {e}")
+                        break
+            
+            # Добавляем результаты в активный токен
+            if token not in self._active:
+                log.debug(f"UserSearchResult: token {token} not active (from {username})")
+                return
+            
+            results = self._active[token]
+            added = 0
+            for name, size, attrs in files:
+                lower = name.lower()
+                if any(lower.endswith(e) for e in (".mp3",".flac",".ogg",".m4a",".wav",".aac",".opus",".wma")):
+                    results.append({
+                        "username": username,
+                        "filename": name,
+                        "size": size,
+                        "ext": lower.rsplit(".",1)[-1] if "." in lower else "",
+                        "bitrate": attrs.get(0, 0),
+                        "duration": attrs.get(1, 0),
+                        "speed": ulspeed,
+                        "slots": int(freeulslots),
+                        "queue": inqueue,
+                    })
+                    added += 1
+            if added:
+                log.info(f"+{added} from {username} (server), total={len(results)}")
+                
+        except Exception as e:
+            log.warning(f"UserSearchResult parse error: {e}")
+
     def _add_intercept(self, code, pred, cb):
         self._intercept.setdefault(code, []).append((pred, cb))
 
