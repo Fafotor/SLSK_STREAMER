@@ -231,6 +231,10 @@ class SoulseekClient:
 
             if code == 18:
                 self._on_connect_to_peer(data)
+            
+            # UserSearchResult (code 93) - результаты поиска от сервера
+            if code == 93:
+                self._handle_user_search_result(data)
 
         self.connected = False
         log.info("Server reader stopped")
